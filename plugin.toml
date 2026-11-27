@@ -1,0 +1,169 @@
+api = 1
+id = "comfyui-video-studio"
+version = "0.3.0"
+needs = ["hf_token"]
+
+[name]
+en = "MiniMax H3 & ComfyUI 30s + 2K/4K Video Studio"
+zh-CN = "MiniMax H3 与 ComfyUI 30秒+2K/4K批量视频工坊"
+
+[description]
+en = "Launch a cloud-first 30s seamless & multi-shot batch video studio (:8189 Web UI & API) + ComfyUI (:8188) on Colab Ultra GPUs (A100 / G4 96GB / H100 / L4) with auto-selected MiniMax H3 weights, Ref2VA character lock, and optional cloud GPU 2K/4K upscaling (FlashVSR v1.1 / SeedVR2)."
+zh-CN = "在 Colab Ultra GPU（A100 / G4 96GB / H100 / L4）一键启动 30 秒无缝续写、多分镜批量视频工坊（:8189 网页界面与 API）+ ComfyUI（:8188），内置云端 GPU 2K/4K 超分（FlashVSR v1.1 / SeedVR2），零本机算力占用。"
+
+[provision]
+accelerator = "L4"
+min_vram_mib = 0
+high_mem = false
+
+[[inputs]]
+id = "preset"
+type = "select"
+options = [
+  "minimax-h3-studio",
+  "minimax-h3-storyboard",
+  "minimax-h3-hero-full",
+  "minimax-h3-turbo",
+  "wan2.2-14b-fp8",
+  "ltx-2.3-fp8",
+  "upscale-only",
+  "comfyui-bare",
+]
+default = "minimax-h3-studio"
+[inputs.label]
+en = "Model preset"
+zh-CN = "模型预设"
+[inputs.help]
+en = "minimax-h3-studio: FL2VA + 4/8/20-step + 30s seamless. minimax-h3-storyboard: adds Ref2VA character lock. upscale-only: skips video gen weights for pure cloud 2K/4K FlashVSR/SeedVR2 upscaling on T4/L4/A100."
+zh-CN = "minimax-h3-studio：FL2VA + 4/8/20步 + 30秒无缝；minimax-h3-storyboard：额外加载 Ref2VA 锁主体；upscale-only：跳过生视频权重，专跑 T4/L4/A100 云端 2K/4K 超分。"
+
+[[inputs]]
+id = "upscaler"
+type = "select"
+options = ["flashvsr-v1.1", "flashvsr+seedvr2", "seedvr2-3b", "none"]
+default = "flashvsr-v1.1"
+[inputs.label]
+en = "Cloud 2K/4K video upscaler (on Colab GPU)"
+zh-CN = "云端 GPU 2K/4K 视频超分模块"
+[inputs.help]
+en = "flashvsr-v1.1 (default, ~4GB, 1-step temporal VSR, zero flicker); flashvsr+seedvr2 installs both FlashVSR v1.1 and SeedVR2 3B CLI; none skips VSR install."
+zh-CN = "flashvsr-v1.1（默认，约 4GB，单步时序抗闪烁 2K/4K）；flashvsr+seedvr2 同时预装 FlashVSR 与 SeedVR2 3B；none 不预装（前端仍可按需懒加载）。"
+
+[[inputs]]
+id = "quant"
+type = "select"
+options = ["auto", "int8_convrot", "fp8_scaled", "w6a8"]
+default = "auto"
+[inputs.label]
+en = "Diffusion quantisation (MiniMax H3)"
+zh-CN = "扩散模型量化（MiniMax H3）"
+[inputs.help]
+en = "auto picks unpruned int8_convrot on 75GB+ GPUs (G4/H100/A100-80G), pruned int8_convrot on A100-40G (CUDA 13+), and pruned w6a8 on L4 24GB."
+zh-CN = "auto 按显存与 CUDA 版本自动择优：75GB+ 选未剪枝 int8_convrot，A100 40GB 选剪枝 int8_convrot，L4 24GB 选剪枝 w6a8。"
+
+[[inputs]]
+id = "gdrive_dir"
+type = "text"
+default = "/content/drive/MyDrive/Colab-Video-Studio"
+[inputs.label]
+en = "Google Drive cache & output dir (optional)"
+zh-CN = "Google Drive 缓存与成片目录（可选）"
+[inputs.help]
+en = "Used automatically when /content/drive/MyDrive is mounted with >= 60GB free; otherwise stores on Colab VM SSD."
+zh-CN = "检测到已挂载 Google Drive 且剩余空间 >= 60GB 时自动持久化模型与成片，否则使用 Colab 云端 SSD。"
+
+[[inputs]]
+id = "studio_port"
+type = "number"
+default = 8189
+min = 1024
+max = 65535
+[inputs.label]
+en = "Batch Studio Web UI & API port"
+zh-CN = "批量视频工坊网页与 API 端口"
+
+[[inputs]]
+id = "port"
+type = "number"
+default = 8188
+min = 1024
+max = 65535
+[inputs.label]
+en = "ComfyUI node graph port"
+zh-CN = "ComfyUI 节点工作流端口"
+
+[[inputs]]
+id = "install_extra_nodes"
+type = "bool"
+default = false
+[inputs.label]
+en = "Install extra nodes (ComfyUI-Manager / GGUF / LTXVideo)"
+zh-CN = "安装扩展节点（ComfyUI-Manager / GGUF / LTXVideo）"
+[inputs.help]
+en = "MiniMax H3 runs natively in ComfyUI core without extra nodes. Keep off for faster cold start."
+zh-CN = "MiniMax H3 已内置于 ComfyUI 核心，无需额外节点；关闭可加快冷启动。"
+
+[run]
+script = "worker.py"
+
+[[stages]]
+id = "detect"
+[stages.label]
+en = "Inspect GPU & storage"
+zh-CN = "检查 GPU 与存储"
+
+[[stages]]
+id = "install"
+[stages.label]
+en = "Install ComfyUI, FFmpeg & VSR"
+zh-CN = "安装 ComfyUI、FFmpeg 与云端超分"
+
+[[stages]]
+id = "download"
+[stages.label]
+en = "Download weights & workflows"
+zh-CN = "下载模型权重与工作流"
+
+[[stages]]
+id = "server"
+[stages.label]
+en = "Start ComfyUI & Batch Studio UI"
+zh-CN = "启动 ComfyUI 与批量视频工坊"
+
+[[stages]]
+id = "warmup"
+[stages.label]
+en = "Verify endpoints, H3 & VSR"
+zh-CN = "校验端点、H3 与超分就绪"
+
+[[endpoints]]
+id = "studio"
+port_input = "studio_port"
+path = "/"
+health = "/api/health"
+kind = "http"
+[endpoints.label]
+en = "MiniMax H3 30s + 2K/4K Studio (Web UI)"
+zh-CN = "MiniMax H3 30秒+2K/4K批量工坊（推荐入口）"
+
+[[endpoints]]
+id = "comfyui"
+port_input = "port"
+path = "/"
+health = "/system_stats"
+kind = "http"
+[endpoints.label]
+en = "ComfyUI Native Node Graph"
+zh-CN = "ComfyUI 原生节点界面"
+
+[[keep]]
+path = "/content/studio_outputs"
+[keep.label]
+en = "Stitched 30s & 2K/4K upscaled videos"
+zh-CN = "合成的 30 秒与 2K/4K 成片"
+
+[[keep]]
+path = "/content/ComfyUI/output"
+[keep.label]
+en = "Raw ComfyUI outputs"
+zh-CN = "ComfyUI 原始分段输出"
