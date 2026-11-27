@@ -17,8 +17,10 @@ Nothing runs on your local machine; the plugin executes exclusively on your Cola
 
 - **Pinned Software Releases**
   - [ComfyUI](https://github.com/Comfy-Org/ComfyUI) pinned at `v0.46.0`
+  - [ComfyUI workflow_templates](https://github.com/Comfy-Org/workflow_templates) pinned at `v0.11.118`
   - [ComfyUI-FlashVSR_Ultra_Fast](https://github.com/lihaoyun6/ComfyUI-FlashVSR_Ultra_Fast) pinned at commit `4820b3f02347` (when `upscaler` includes FlashVSR)
   - [ComfyUI-SeedVR2_VideoUpscaler](https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler) pinned at `v2.5.23` (when `upscaler` includes SeedVR2)
+  - Optional extra nodes (`install_extra_nodes`, off by default): [ComfyUI-Manager](https://github.com/ltdrdata/ComfyUI-Manager) pinned at `4.4.3`, [ComfyUI-GGUF](https://github.com/city96/ComfyUI-GGUF) pinned at commit `6ea2651e7df6`, [ComfyUI-LTXVideo](https://github.com/Lightricks/ComfyUI-LTXVideo) pinned at `v1.1.1`
   - System packages via `apt-get`: `aria2` and `ffmpeg`
 - **Model Checkpoints (auto-selected by GPU VRAM & CUDA version)**
   - `Comfy-Org/MiniMax-H3`: FL2VA diffusion checkpoint (`int8_convrot` unpruned on `>=75 GB` VRAM, pruned `int8_convrot` on `38–74 GB` VRAM with CUDA 13+, pruned `w6a8` on `<=26 GB` VRAM L4), `qwen3vl_32b_minimax_h3` text encoder, video/audio VAEs, and 4-step / 8-step Turbo LoRAs.
@@ -36,7 +38,7 @@ Nothing runs on your local machine; the plugin executes exclusively on your Cola
 
 ## Token and Heartbeat Behavior
 
-- **Hugging Face Token (`PLUGIN_HF_TOKEN`)**: Optional. Sent only as an `Authorization: Bearer` header to `huggingface.co` when downloading model checkpoints (`aria2c` / `huggingface_hub` / SeedVR2 CLI). Never logged or sent anywhere else.
+- **Hugging Face Token (`PLUGIN_HF_TOKEN`)**: Optional. Passed exclusively via child-process environment (`HF_TOKEN`) to `huggingface_hub` / SeedVR2 CLI for downloads from `huggingface.co` (never passed on command-line arguments, redacted from logs/errors, and stripped from the ComfyUI server environment).
 - **Idle-Stop Heartbeat (`PLUGIN_HEARTBEAT`)**: Touched during setup and **only** while ComfyUI or the Studio render/upscale queue is actively running, so Colab Playground's VM-side idle-stop cost guard still fires cleanly after jobs finish.
 
 ## Tested Accelerators

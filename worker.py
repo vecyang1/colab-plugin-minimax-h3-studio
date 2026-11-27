@@ -21,6 +21,7 @@ import mimetypes
 import os
 import queue
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -52,8 +53,14 @@ HF_TOKEN = E("PLUGIN_HF_TOKEN", "").strip()
 
 COMFY_DIR = Path("/content/ComfyUI")
 COMFYUI_RELEASE_TAG = "v0.46.0"
+WORKFLOW_TEMPLATES_TAG = "v0.11.118"
 FLASHVSR_COMMIT = "4820b3f02347"
 SEEDVR2_RELEASE_TAG = "v2.5.23"
+EXTRA_NODE_REPOS = [
+    ("https://github.com/ltdrdata/ComfyUI-Manager.git", "ComfyUI-Manager", "4.4.3", True),
+    ("https://github.com/city96/ComfyUI-GGUF.git", "ComfyUI-GGUF", "6ea2651e7df66d7585f6ffee804b20e92fb38b8a", False),
+    ("https://github.com/Lightricks/ComfyUI-LTXVideo.git", "ComfyUI-LTXVideo", "v1.1.1", True),
+]
 STUDIO_OUT_DIR = Path("/content/studio_outputs")
 STUDIO_UPLOAD_DIR = STUDIO_OUT_DIR / "uploads"
 FLASHVSR_DIR = COMFY_DIR / "custom_nodes" / "ComfyUI-FlashVSR_Ultra_Fast"
@@ -97,6 +104,12 @@ def touch_heartbeat() -> None:
         pass
 
 
+def redact_secrets(text: str) -> str:
+    if HF_TOKEN and len(HF_TOKEN) >= 4:
+        text = text.replace(HF_TOKEN, "***")
+    return text
+
+
 def write_status(
     state: str,
     stage: str,
@@ -106,24 +119,40 @@ def write_status(
     message: str | None = None,
 ) -> None:
     RUN_DIR.mkdir(parents=True, exist_ok=True)
-    payload: dict = {"state": state, "stage": stage, "detail": detail}
+    safe_detail = redact_secrets(detail)
+    payload: dict = {"state": state, "stage": stage, "detail": safe_detail}
     if progress is not None:
         payload["progress"] = round(max(0.0, min(1.0, float(progress))), 3)
     if outputs:
         payload["outputs"] = outputs
     if message:
-        payload["message"] = message
+        payload["message"] = redact_secrets(message)
     tmp = STATUS_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp, STATUS_FILE)
-    print(f"[{state}:{stage}] {detail}", flush=True)
+    print(f"[{state}:{stage}] {safe_detail}", flush=True)
 
 
-def run_cmd(cmd: list[str], cwd: Path | None = None, env: dict | None = None, check: bool = True) -> subprocess.CompletedProcess:
-    print(f"$ {' '.join(cmd)}", flush=True)
-    proc = subprocess.run(cmd, cwd=str(cwd) if cwd else None, env=env, text=True)
+def run_cmd(
+    cmd: list[str],
+    cwd: Path | None = None,
+    env: dict | None = None,
+    check: bool = True,
+    stdout=None,
+    stderr=None,
+) -> subprocess.CompletedProcess:
+    safe_cmd = redact_secrets(shlex.join(cmd))
+    print(f"$ {safe_cmd}", flush=True)
+    proc = subprocess.run(
+        cmd,
+        cwd=str(cwd) if cwd else None,
+        env=env,
+        text=True,
+        stdout=stdout,
+        stderr=stderr,
+    )
     if check and proc.returncode != 0:
-        raise RuntimeError(f"Command failed (rc={proc.returncode}): {' '.join(cmd)}")
+        raise RuntimeError(f"Command failed (rc={proc.returncode}): {safe_cmd}")
     return proc
 
 
@@ -205,7 +234,7 @@ def hf_download_file(repo_id: str, filename: str, dest_path: Path) -> None:
         print(f"[skip] cached: {dest_path.name} ({dest_path.stat().st_size / 1e9:.2f} GB)", flush=True)
         return
     url = f"https://huggingface.co/{repo_id}/resolve/main/{filename}"
-    if shutil.which("aria2c"):
+    if not HF_TOKEN and shutil.which("aria2c"):
         cmd = [
             "aria2c",
             "--console-log-level=warn",
@@ -216,24 +245,35 @@ def hf_download_file(repo_id: str, filename: str, dest_path: Path) -> None:
             "-c",
             "-d", str(dest_path.parent),
             "-o", dest_path.name,
+            url,
         ]
-        if HF_TOKEN:
-            cmd.extend(["--header", f"Authorization: Bearer {HF_TOKEN}"])
-        cmd.append(url)
         run_cmd(cmd)
         return
 
-    from huggingface_hub import hf_hub_download
-
-    downloaded = hf_hub_download(
-        repo_id=repo_id,
-        filename=filename,
-        token=HF_TOKEN or None,
-        local_dir=str(dest_path.parent),
-    )
-    dl_path = Path(downloaded)
-    if dl_path.resolve() != dest_path.resolve():
-        shutil.move(str(dl_path), str(dest_path))
+    dl_env = {k: v for k, v in os.environ.items() if not k.startswith("PLUGIN_")}
+    dl_env["HF_HUB_ENABLE_HF_TRANSFER"] = "1"
+    if HF_TOKEN:
+        dl_env["HF_TOKEN"] = HF_TOKEN
+    dl_script = "\n".join([
+        "import os, shutil, sys, tempfile",
+        "from pathlib import Path",
+        "from huggingface_hub import hf_hub_download",
+        "repo_id, fn, dest = sys.argv[1], sys.argv[2], Path(sys.argv[3])",
+        "tmp = Path(tempfile.mkdtemp(prefix='.hf_dl_', dir=str(dest.parent)))",
+        "try:",
+        "    p = Path(hf_hub_download(repo_id=repo_id, filename=fn, token=os.environ.get('HF_TOKEN') or None, local_dir=str(tmp)))",
+        "    shutil.move(str(p), str(dest))",
+        "finally:",
+        "    shutil.rmtree(tmp, ignore_errors=True)",
+    ])
+    dl_log = RUN_DIR / "download.log"
+    dl_log.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [sys.executable, "-c", dl_script, repo_id, filename, str(dest_path)]
+    with dl_log.open("a", encoding="utf-8") as log_fh:
+        proc = run_cmd(cmd, env=dl_env, check=False, stdout=log_fh, stderr=subprocess.STDOUT)
+        if proc.returncode != 0:
+            dl_env["HF_HUB_ENABLE_HF_TRANSFER"] = "0"
+            run_cmd(cmd, env=dl_env, check=True, stdout=log_fh, stderr=subprocess.STDOUT)
 
 
 def plan_downloads(preset: str, quant_pref: str, gpu: dict, upscaler: str = "none") -> tuple[list[tuple[str, str, str]], dict]:
@@ -580,7 +620,7 @@ def install_workflows() -> None:
         dest = wf_dir / name
         if dest.is_file():
             continue
-        url = f"https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/{name}"
+        url = f"https://raw.githubusercontent.com/Comfy-Org/workflow_templates/{WORKFLOW_TEMPLATES_TAG}/templates/{name}"
         try:
             urllib.request.urlretrieve(url, str(dest))
         except Exception as exc:
@@ -849,7 +889,7 @@ def run_cloud_upscale(
     http_json(f"{comfy_base}/free", payload={"unload_models": True, "free_memory": True}, timeout=10.0)
     time.sleep(2.0)
 
-    env = dict(os.environ)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PLUGIN_")}
     ld = env.get("LD_LIBRARY_PATH", "")
     if NVIDIA_LIB not in ld:
         env["LD_LIBRARY_PATH"] = f"{NVIDIA_LIB}:{ld}" if ld else NVIDIA_LIB
@@ -875,7 +915,7 @@ def run_cloud_upscale(
         ]
         proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
         if proc.returncode != 0 or not output_mp4.is_file():
-            raise RuntimeError(f"FlashVSR failed (rc={proc.returncode}): {(proc.stderr or proc.stdout)[-800:]}")
+            raise RuntimeError(redact_secrets(f"FlashVSR failed (rc={proc.returncode}): {(proc.stderr or proc.stdout)[-800:]}"))
         return output_mp4
 
     if cfg["engine"] == "seedvr2":
@@ -899,7 +939,7 @@ def run_cloud_upscale(
         ]
         proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
         if proc.returncode != 0 or not tmp_vid.is_file():
-            raise RuntimeError(f"SeedVR2 failed (rc={proc.returncode}): {(proc.stderr or proc.stdout)[-800:]}")
+            raise RuntimeError(redact_secrets(f"SeedVR2 failed (rc={proc.returncode}): {(proc.stderr or proc.stdout)[-800:]}"))
         # Remux original mastered audio losslessly
         has_audio = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0", str(input_mp4)],
@@ -1325,7 +1365,7 @@ class StudioManager:
             done = sum(1 for j in self.jobs if j["status"] == "done")
         return {
             "ok": True,
-            "version": "0.3.0",
+            "version": "0.3.1",
             "gpu": gpu,
             "preset": PRESET,
             "upscaler_preset": UPSCALER,
@@ -1956,14 +1996,15 @@ def main() -> None:
         if INSTALL_EXTRA_NODES:
             cn_dir = COMFY_DIR / "custom_nodes"
             cn_dir.mkdir(parents=True, exist_ok=True)
-            for repo_url, folder in [
-                ("https://github.com/ltdrdata/ComfyUI-Manager.git", "ComfyUI-Manager"),
-                ("https://github.com/city96/ComfyUI-GGUF.git", "ComfyUI-GGUF"),
-                ("https://github.com/Lightricks/ComfyUI-LTXVideo.git", "ComfyUI-LTXVideo"),
-            ]:
+            for repo_url, folder, ref, is_tag in EXTRA_NODE_REPOS:
                 target = cn_dir / folder
                 if not target.is_dir():
-                    run_cmd(["git", "clone", "--depth", "1", repo_url, str(target)], check=False)
+                    if is_tag:
+                        run_cmd(["git", "clone", "--depth", "1", "--branch", ref, repo_url, str(target)], check=False)
+                    else:
+                        res = run_cmd(["git", "clone", repo_url, str(target)], check=False)
+                        if res.returncode == 0:
+                            run_cmd(["git", "checkout", ref], cwd=target, check=False)
                     req = target / "requirements.txt"
                     if req.is_file():
                         run_cmd([sys.executable, "-m", "pip", "install", "-q", "-r", str(req)], check=False)
@@ -1986,7 +2027,7 @@ def main() -> None:
         install_workflows()
 
         write_status("running", "server", f"Starting ComfyUI (:{PORT}) and Batch Studio UI (:{STUDIO_PORT})", progress=0.84)
-        env = dict(os.environ)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("PLUGIN_")}
         ld = env.get("LD_LIBRARY_PATH", "")
         if NVIDIA_LIB not in ld:
             env["LD_LIBRARY_PATH"] = f"{NVIDIA_LIB}:{ld}" if ld else NVIDIA_LIB
@@ -2036,7 +2077,7 @@ def main() -> None:
             raise RuntimeError(f"Batch Studio UI failed health check on :{STUDIO_PORT}")
 
         outputs = {
-            "version": "0.3.0",
+            "version": "0.3.1",
             "gpu": gpu["name"],
             "vram_mib": gpu["vram_mib"],
             "cuda": gpu["cuda_version"],

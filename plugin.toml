@@ -1,6 +1,6 @@
 api = 1
 id = "comfyui-video-studio"
-version = "0.3.0"
+version = "0.3.1"
 needs = ["hf_token"]
 
 [name]
